@@ -355,6 +355,77 @@ app.put("/api/offers", (req, res) => {
   const offers = req.body.offers.map((o, i) => ({ id: String(o.id || ("OFF" + Date.now() + i)), title: String(o.title || "").trim().slice(0,100), description: String(o.description || "").trim().slice(0,240), oldPrice: o.oldPrice === "" || o.oldPrice == null ? "" : String(o.oldPrice).slice(0,20), newPrice: o.newPrice === "" || o.newPrice == null ? "" : String(o.newPrice).slice(0,20), image: String(o.image || "").trim().slice(0,1200000), badge: String(o.badge || "OFFER").trim().slice(0,30), active: o.active !== false, startsAt: o.startsAt ? new Date(o.startsAt).toISOString() : null, endsAt: o.endsAt ? new Date(o.endsAt).toISOString() : null, updatedAt: new Date().toISOString() })).filter(o => o.title);
   saveOffers(offers); res.json({ ok: true, count: offers.length, offers });
 });
+// Shared customer product ratings and reviews.
+const REVIEWS_DB = path.join(DATA_DIR, "product-reviews.json");
+const crypto = require("crypto");
+function readReviews() {
+  try { const v = JSON.parse(fs.readFileSync(REVIEWS_DB, "utf8")); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}
+function reviewSummary(reviews) {
+  const groups = new Map();
+  for (const r of reviews) {
+    const id = String(r.productId);
+    const g = groups.get(id) || { productId: id, totalRating: 0, count: 0 };
+    g.totalRating += Number(r.rating) || 0;
+    g.count += 1;
+    groups.set(id, g);
+  }
+  return Array.from(groups.values()).map(g => ({
+    productId: g.productId,
+    rating: Math.round((g.totalRating / Math.max(1, g.count)) * 10) / 10,
+    reviews: g.count
+  }));
+}
+app.get("/api/reviews/summary", (req, res) => {
+  const summaries = reviewSummary(readReviews());
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, summaries });
+});
+app.get("/api/reviews", (req, res) => {
+  const all = readReviews();
+  const productId = String(req.query.productId || "").trim();
+  const selected = productId ? all.filter(r => String(r.productId) === productId) : all;
+  const safe = selected.slice(-500).reverse().map(({ id, productId, customerName, rating, comment, createdAt, updatedAt }) => ({
+    id, productId, customerName, rating, comment, createdAt, updatedAt
+  }));
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, reviews: safe });
+});
+app.post("/api/reviews", (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const productId = String(body.productId || "").trim().slice(0, 100);
+  const customerName = String(body.customerName || "").trim().replace(/\\s+/g, " ").slice(0, 50);
+  const phone = String(body.customerPhone || "").replace(/\\D/g, "").slice(-15);
+  const rating = Number(body.rating);
+  const comment = String(body.comment || "").trim().slice(0, 500);
+  if (!productId) return res.status(400).json({ ok: false, error: "Product not found." });
+  if (!customerName) return res.status(400).json({ ok: false, error: "Please enter your name in Profile first." });
+  if (!/^\\d{10,15}$/.test(phone)) return res.status(400).json({ ok: false, error: "Please enter a valid mobile number in Profile first." });
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ ok: false, error: "Choose a rating from 1 to 5 stars." });
+  if (!comment) return res.status(400).json({ ok: false, error: "Please write a short review." });
+  const reviews = readReviews();
+  const reviewerKey = crypto.createHash("sha256").update(productId + ":" + phone).digest("hex");
+  const existing = reviews.find(r => r.reviewerKey === reviewerKey);
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.customerName = customerName;
+    existing.rating = rating;
+    existing.comment = comment;
+    existing.updatedAt = now;
+  } else {
+    if (reviews.length >= 100000) return res.status(507).json({ ok: false, error: "Review storage is full." });
+    reviews.push({
+      id: "REV" + Date.now().toString(36) + crypto.randomBytes(4).toString("hex"),
+      productId, reviewerKey, customerName, rating, comment, createdAt: now, updatedAt: now
+    });
+  }
+  writeJson(REVIEWS_DB, reviews);
+  const summary = reviewSummary(reviews).find(x => x.productId === productId) || { productId, rating: 0, reviews: 0 };
+  res.setHeader("Cache-Control", "no-store");
+  res.status(existing ? 200 : 201).json({ ok: true, updated: Boolean(existing), summary });
+});
+
 app.get("/api/orders", (req, res) => {
   res.json(readOrders());
 });
