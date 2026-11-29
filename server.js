@@ -395,13 +395,13 @@ app.get("/api/reviews", (req, res) => {
 app.post("/api/reviews", (req, res) => {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const productId = String(body.productId || "").trim().slice(0, 100);
-  const customerName = String(body.customerName || "").trim().replace(/\\s+/g, " ").slice(0, 50);
-  const phone = String(body.customerPhone || "").replace(/\\D/g, "").slice(-15);
+  const customerName = String(body.customerName || "").trim().replace(/\s+/g, " ").slice(0, 50);
+  const phone = String(body.customerPhone || "").replace(/\D/g, "").slice(-15);
   const rating = Number(body.rating);
   const comment = String(body.comment || "").trim().slice(0, 500);
   if (!productId) return res.status(400).json({ ok: false, error: "Product not found." });
   if (!customerName) return res.status(400).json({ ok: false, error: "Please enter your name in Profile first." });
-  if (!/^\\d{10,15}$/.test(phone)) return res.status(400).json({ ok: false, error: "Please enter a valid mobile number in Profile first." });
+  if (!/^\d{10,15}$/.test(phone)) return res.status(400).json({ ok: false, error: "Please enter a valid mobile number in Profile first." });
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ ok: false, error: "Choose a rating from 1 to 5 stars." });
   if (!comment) return res.status(400).json({ ok: false, error: "Please write a short review." });
   const reviews = readReviews();
