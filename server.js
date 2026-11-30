@@ -42,7 +42,7 @@ function validAdminSession(req) {
   if (!raw) return false;
   const token = decodeURIComponent(raw.slice(ADMIN_COOKIE.length + 1));
   const parts = token.split(".");
-  if (parts.length !== 2 || !/^\\d+$/.test(parts[0])) return false;
+  if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return false;
   const exp = Number(parts[0]);
   if (!Number.isSafeInteger(exp) || exp <= Date.now() || exp > Date.now() + 13 * 60 * 60 * 1000) return false;
   const expected = require("crypto").createHmac("sha256", process.env.ADMIN_SESSION_SECRET).update(parts[0]).digest("hex");
@@ -122,7 +122,7 @@ app.put("/api/delivery-boys", requireAdmin, (req, res) => {
     name: String(item?.name || "").trim().slice(0, 120),
     phone: String(item?.phone || "").trim().slice(0, 24),
     addedAt: String(item?.addedAt || "").slice(0, 40)
-  })).filter((item) => item.id && item.name && /^\\+?[0-9]{10,15}$/.test(item.phone));
+  })).filter((item) => item.id && item.name && /^\+?[0-9]{10,15}$/.test(item.phone));
   writeJson(DELIVERY_BOYS_DB, clean);
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, deliveryBoys: clean });
