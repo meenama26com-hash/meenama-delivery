@@ -24,6 +24,64 @@ function writeJson(file, value) {
 const DB = path.join(DATA_DIR, "orders.json");
 
 app.use(express.json({ limit: "50mb" }));
+
+// Admin authentication: signed, expiring HttpOnly cookie. Never store the password in HTML.
+const ADMIN_COOKIE = "mm_admin_session";
+const adminLoginAttempts = new Map();
+function safeEqual(a, b) {
+  const aa = Buffer.from(String(a)); const bb = Buffer.from(String(b));
+  return aa.length === bb.length && require("crypto").timingSafeEqual(aa, bb);
+}
+function adminToken(exp) {
+  const payload = String(exp);
+  const sig = require("crypto").createHmac("sha256", process.env.ADMIN_SESSION_SECRET).update(payload).digest("hex");
+  return payload + "." + sig;
+}
+function validAdminSession(req) {
+  const raw = String(req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(ADMIN_COOKIE + "="));
+  if (!raw) return false;
+  const token = decodeURIComponent(raw.slice(ADMIN_COOKIE.length + 1));
+  const parts = token.split(".");
+  if (parts.length !== 2 || !/^\\d+$/.test(parts[0])) return false;
+  const exp = Number(parts[0]);
+  if (!Number.isSafeInteger(exp) || exp <= Date.now() || exp > Date.now() + 13 * 60 * 60 * 1000) return false;
+  const expected = require("crypto").createHmac("sha256", process.env.ADMIN_SESSION_SECRET).update(parts[0]).digest("hex");
+  return safeEqual(parts[1], expected);
+}
+function requireAdmin(req, res, next) {
+  if (!process.env.ADMIN_PASSWORD || !process.env.ADMIN_SESSION_SECRET) {
+    return res.status(503).json({ ok: false, error: "Admin security is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in Render Environment." });
+  }
+  if (!validAdminSession(req)) return res.status(401).json({ ok: false, error: "Admin login required. Please sign in again." });
+  next();
+}
+app.post("/api/admin/login", (req, res) => {
+  const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
+  const now = Date.now();
+  const record = adminLoginAttempts.get(ip) || { count: 0, until: 0 };
+  if (record.until > now && record.count >= 8) return res.status(429).json({ ok: false, error: "Too many login attempts. Try again after 15 minutes." });
+  const configured = process.env.ADMIN_PASSWORD;
+  const supplied = String(req.body?.password || "");
+  if (!configured || !process.env.ADMIN_SESSION_SECRET) return res.status(503).json({ ok: false, error: "Admin security is not configured on the server." });
+  if (!safeEqual(supplied, configured)) {
+    record.count = record.until > now ? record.count + 1 : 1;
+    record.until = now + 15 * 60 * 1000;
+    adminLoginAttempts.set(ip, record);
+    return res.status(401).json({ ok: false, error: "Password galat hai." });
+  }
+  adminLoginAttempts.delete(ip);
+  const expires = now + 12 * 60 * 60 * 1000;
+  const token = adminToken(expires);
+  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=" + encodeURIComponent(token) + "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200");
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, expiresAt: new Date(expires).toISOString() });
+});
+app.post("/api/admin/logout", (req, res) => {
+  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true });
+});
+
 const MEDIA_DIR = path.join(DATA_DIR, "media");
 fs.mkdirSync(MEDIA_DIR, { recursive: true });
 app.use("/media", express.static(MEDIA_DIR, { maxAge: "1d", immutable: true }));
@@ -50,11 +108,11 @@ function readDeliveryBoys() {
     return [];
   }
 }
-app.get("/api/delivery-boys", (req, res) => {
+app.get("/api/delivery-boys", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(readDeliveryBoys());
 });
-app.put("/api/delivery-boys", (req, res) => {
+app.put("/api/delivery-boys", requireAdmin, (req, res) => {
   const list = req.body?.deliveryBoys ?? req.body;
   if (!Array.isArray(list) || list.length > 500) {
     return res.status(400).json({ ok: false, error: "deliveryBoys must be an array of at most 500 entries." });
@@ -92,10 +150,10 @@ const DEFAULT_PRICING = { deliveryMode: "slabs", deliveryPricingMode: "slabs", d
 function readPricing() { try { return { ...DEFAULT_PRICING, ...JSON.parse(fs.readFileSync(PRICING_DB, "utf8")) }; } catch { return { ...DEFAULT_PRICING }; } }
 function savePricing(value) { const prior = readPricing(); const clean = { ...prior }; for (const key of ["deliveryFee","lowThreshold","lowFee","midThreshold","midFee","includedKm","perKmFee","minDeliveryFee","maxDeliveryFee","freeDeliveryAbove","handlingFee","platformFee","surgeFee","minimumOrder"]) { const raw = value[key] === undefined ? prior[key] : value[key]; const n = Number(raw); if (!Number.isFinite(n) || n < 0) return null; clean[key] = n; } clean.deliveryPricingMode = value.deliveryPricingMode === "distance" || value.deliveryMode === "distance" ? "distance" : (value.deliveryPricingMode || prior.deliveryPricingMode || "slabs"); clean.deliveryMode = clean.deliveryPricingMode === "distance" ? "distance" : (value.deliveryMode === "fixed" ? "fixed" : "slabs"); if (clean.midThreshold < clean.lowThreshold || clean.maxDeliveryFee < clean.minDeliveryFee) return null; clean.businessStatus = value.businessStatus === "closed" ? "closed" : "open"; writeJson(PRICING_DB, clean); return clean; }
 app.get("/api/delivery-settings", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readPricing()); });
-app.put("/api/delivery-settings", (req, res) => { const settings = savePricing(req.body || {}); if (!settings) return res.status(400).json({ ok: false, error: "Invalid delivery pricing settings" }); res.json({ ok: true, settings }); });
+app.put("/api/delivery-settings", requireAdmin, (req, res) => { const settings = savePricing(req.body || {}); if (!settings) return res.status(400).json({ ok: false, error: "Invalid delivery pricing settings" }); res.json({ ok: true, settings }); });
 // Backward-compatible alias used by the current green Admin HTML.
 app.get("/api/settings", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readPricing()); });
-app.put("/api/settings", (req, res) => { const settings = savePricing(req.body || {}); if (!settings) return res.status(400).json({ ok: false, error: "Invalid delivery pricing settings" }); res.json({ ok: true, settings }); });
+app.put("/api/settings", requireAdmin, (req, res) => { const settings = savePricing(req.body || {}); if (!settings) return res.status(400).json({ ok: false, error: "Invalid delivery pricing settings" }); res.json({ ok: true, settings }); });
 
 app.get("/api/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -107,7 +165,7 @@ const PRODUCTS_DB = path.join(DATA_DIR, "products.json");
 function readProducts() { try { const v = JSON.parse(fs.readFileSync(PRODUCTS_DB, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; } }
 function saveProducts(items) { fs.writeFileSync(PRODUCTS_DB, JSON.stringify(items, null, 2)); }
 app.get("/api/products", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json({ ok: true, products: readProducts() }); });
-app.put("/api/products", (req, res) => {
+app.put("/api/products", requireAdmin, (req, res) => {
   const items = req.body && req.body.products;
   if (!Array.isArray(items)) return res.status(400).json({ ok: false, error: "products must be an array" });
   if (items.length > 2000) return res.status(413).json({ ok: false, error: "Too many products" });
@@ -123,7 +181,7 @@ app.put("/api/products", (req, res) => {
 const EXTRA_SETTINGS_DB = path.join(DATA_DIR, "extra-settings.json");
 function readExtraSettings() { try { const v = JSON.parse(fs.readFileSync(EXTRA_SETTINGS_DB, "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } }
 app.get("/api/extra-settings", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readExtraSettings()); });
-app.put("/api/extra-settings", (req, res) => {
+app.put("/api/extra-settings", requireAdmin, (req, res) => {
   const v = req.body;
   if (!v || typeof v !== "object" || Array.isArray(v)) return res.status(400).json({ ok: false, error: "Settings must be an object" });
   const prior = readExtraSettings();
@@ -237,11 +295,11 @@ app.put("/api/extra-settings", (req, res) => {
 
 const CASES_DB = path.join(DATA_DIR, "cases.json");
 function readCases() { try { const v = JSON.parse(fs.readFileSync(CASES_DB, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; } }
-app.get("/api/cases", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readCases()); });
-app.put("/api/cases", (req, res) => { const cases = req.body && req.body.cases; if (!Array.isArray(cases)) return res.status(400).json({ ok: false, error: "cases must be an array" }); if (cases.length > 5000) return res.status(413).json({ ok: false, error: "Too many cases" }); writeJson(CASES_DB, cases); res.json({ ok: true, count: cases.length, cases }); });
+app.get("/api/cases", requireAdmin, (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readCases()); });
+app.put("/api/cases", requireAdmin, (req, res) => { const cases = req.body && req.body.cases; if (!Array.isArray(cases)) return res.status(400).json({ ok: false, error: "cases must be an array" }); if (cases.length > 5000) return res.status(413).json({ ok: false, error: "Too many cases" }); writeJson(CASES_DB, cases); res.json({ ok: true, count: cases.length, cases }); });
 
 // Owner-uploaded LED display media. Set DATA_DIR to a Render persistent disk mount (e.g. /var/data).
-app.post("/api/display-media", express.raw({ type: () => true, limit: "30mb" }), (req, res) => {
+app.post("/api/display-media", requireAdmin, express.raw({ type: () => true, limit: "30mb" }), (req, res) => {
   const mime = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
   const allowed = {
     "video/mp4": { ext: ".mp4", type: "video", max: 30 * 1024 * 1024 },
@@ -275,7 +333,7 @@ app.post("/api/display-media", express.raw({ type: () => true, limit: "30mb" }),
 const DISPLAY_SETTINGS_DB = path.join(DATA_DIR, "display-settings.json");
 function readDisplaySettings() { try { const v = JSON.parse(fs.readFileSync(DISPLAY_SETTINGS_DB, "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } }
 app.get("/api/display-settings", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json({ ...readDisplaySettings(), persistentStorage: Boolean(process.env.DATA_DIR) }); });
-app.put("/api/display-settings", (req, res) => {
+app.put("/api/display-settings", requireAdmin, (req, res) => {
   const v = req.body;
   if (!v || typeof v !== "object" || Array.isArray(v)) return res.status(400).json({ ok: false, error: "Display settings must be an object" });
   const videoUrl = String(v.videoUrl || "").trim();
@@ -338,7 +396,7 @@ app.patch("/api/delivery-status/:mobile", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, deliveryBoy: entry });
 });
-app.put("/api/delivery-status", (req, res) => {
+app.put("/api/delivery-status", requireAdmin, (req, res) => {
   if (!req.body || !Array.isArray(req.body.deliveryBoys)) {
     return res.status(400).json({ error: "deliveryBoys must be an array" });
   }
@@ -350,7 +408,7 @@ const OFFERS_DB = path.join(DATA_DIR, "offers.json");
 function readOffers() { try { const value = JSON.parse(fs.readFileSync(OFFERS_DB, "utf8")); return Array.isArray(value) ? value : []; } catch { return []; } }
 function saveOffers(offers) { writeJson(OFFERS_DB, offers); }
 app.get("/api/offers", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(readOffers()); });
-app.put("/api/offers", (req, res) => {
+app.put("/api/offers", requireAdmin, (req, res) => {
   if (!req.body || !Array.isArray(req.body.offers)) return res.status(400).json({ ok: false, error: "offers must be an array" });
   const offers = req.body.offers.map((o, i) => ({ id: String(o.id || ("OFF" + Date.now() + i)), title: String(o.title || "").trim().slice(0,100), description: String(o.description || "").trim().slice(0,240), oldPrice: o.oldPrice === "" || o.oldPrice == null ? "" : String(o.oldPrice).slice(0,20), newPrice: o.newPrice === "" || o.newPrice == null ? "" : String(o.newPrice).slice(0,20), image: String(o.image || "").trim().slice(0,1200000), badge: String(o.badge || "OFFER").trim().slice(0,30), active: o.active !== false, startsAt: o.startsAt ? new Date(o.startsAt).toISOString() : null, endsAt: o.endsAt ? new Date(o.endsAt).toISOString() : null, updatedAt: new Date().toISOString() })).filter(o => o.title);
   saveOffers(offers); res.json({ ok: true, count: offers.length, offers });
@@ -426,7 +484,7 @@ app.post("/api/reviews", (req, res) => {
   res.status(existing ? 200 : 201).json({ ok: true, updated: Boolean(existing), summary });
 });
 
-app.get("/api/orders", (req, res) => {
+app.get("/api/orders", requireAdmin, (req, res) => {
   res.json(readOrders());
 });
 
@@ -449,7 +507,7 @@ app.post("/api/orders", (req, res) => {
   res.status(201).json({ ok: true, order });
 });
 
-app.patch("/api/orders/:id", (req, res) => {
+app.patch("/api/orders/:id", requireAdmin, (req, res) => {
   const orders = readOrders();
   const index = orders.findIndex(
     order => String(order.id) === String(req.params.id)
@@ -465,7 +523,7 @@ app.patch("/api/orders/:id", (req, res) => {
   res.json({ ok: true, order: orders[index] });
 });
 
-app.put("/api/orders", (req, res) => {
+app.put("/api/orders", requireAdmin, (req, res) => {
   if (!Array.isArray(req.body.orders)) {
     return res.status(400).json({ error: "Orders must be an array" });
   }
