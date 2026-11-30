@@ -13,8 +13,9 @@ main{padding:10px}.workspace{display:none;width:100%;height:calc(100dvh - 143px)
 .workspace.active{display:block}
 .note{margin:10px;padding:10px 12px;background:#fff7d8;border:1px solid #f1dda0;border-radius:9px;font-size:12px;line-height:1.45}
 @media(max-width:600px){header{padding:12px}nav{top:61px}main{padding:6px}.workspace{height:calc(100dvh - 130px);min-height:550px}}
-</style></head><body>
+#adminAuthGate{max-width:440px;margin:42px auto;padding:22px;background:#fff;border:1px solid #dce7df;border-radius:16px;box-shadow:0 8px 28px #16332318}#adminAuthGate h2{margin:0 0 8px}#adminAuthGate p{font-size:13px;color:#64748b;line-height:1.5}#adminAuthGate input{width:100%;padding:14px;border:1px solid #bdcfc3;border-radius:10px;font-size:16px;margin:10px 0}#adminAuthGate button{width:100%;padding:14px;border:0;border-radius:10px;background:#16834d;color:white;font-weight:700;font-size:16px}#adminAuthError{color:#b42318;min-height:20px;font-size:13px}body:not(.admin-authenticated) nav,body:not(.admin-authenticated) .note,body:not(.admin-authenticated) main{display:none}</style></head><body>
 <header><h1>🛵 MeenaMa Delivery — Complete Owner Admin</h1><p>Master Studio • LED / Festival Display • Products / Offers / Delivery Controls</p></header>
+<section id="adminAuthGate"><h2>🔐 MeenaMa Owner Login</h2><p>Apna private Admin password daalein. Login server par verify hoga; password is HTML mein save nahi hota.</p><form id="adminAuthForm"><input id="adminAuthPassword" type="password" autocomplete="current-password" placeholder="Admin password" required><button type="submit">Secure Login</button></form><div id="adminAuthError" role="status"></div></section>
 <nav>
 <button class="active" data-panel="master">🎨 Studio + Universal</button>
 <button data-panel="led">💡 LED + Festival</button>
@@ -42,10 +43,39 @@ function showPanel(name){
  tabs.forEach(b=>b.classList.toggle('active',b.dataset.panel===name));
  document.querySelectorAll('.workspace').forEach(f=>f.classList.toggle('active',f.id==='frame-'+name));
  if(!loaded[name]){
-   document.getElementById('frame-'+name).srcdoc=decodeHtml(sourceDocs[name]);
+   const frame=document.getElementById('frame-'+name);
+   frame.onload=()=>{
+     try{
+       const d=frame.contentDocument;
+       const login=d&&d.getElementById('login');
+       if(login){
+         const fields=login.querySelectorAll('input');
+         if(fields.length>=2){fields[0].value='Owner';fields[1].value='server-authenticated';}
+         const btn=d.getElementById('loginBtn')||login.querySelector('button');
+         if(btn)btn.click();
+       }
+     }catch(e){}
+   };
+   frame.srcdoc=decodeHtml(sourceDocs[name]);
    loaded[name]=true;
  }
 }
 tabs.forEach(b=>b.addEventListener('click',()=>showPanel(b.dataset.panel)));
-showPanel('master');
+document.getElementById('adminAuthForm').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const error=document.getElementById('adminAuthError');
+ const button=e.currentTarget.querySelector('button');
+ button.disabled=true;button.textContent='Verifying…';error.textContent='';
+ try{
+   const response=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({password:document.getElementById('adminAuthPassword').value})});
+   const data=await response.json().catch(()=>({}));
+   if(!response.ok||!data.ok)throw new Error(data.error||'Login failed');
+   document.body.classList.add('admin-authenticated');
+   document.getElementById('adminAuthGate').style.display='none';
+   showPanel('master');
+ }catch(err){error.textContent=err.message||'Login nahi hua. Dobara koshish karein.';}
+ finally{button.disabled=false;button.textContent='Secure Login';}
+});
+window.addEventListener('pagehide',()=>{});
+
 </script></body></html>
