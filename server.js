@@ -288,6 +288,17 @@ app.put("/api/extra-settings", requireAdmin, (req, res) => {
     }
     clean.mmShopStructure = v.mmShopStructure;
   }
+  // Customer home banners: media is uploaded separately to /api/display-media; settings store hosted URLs only.
+  if (v.mmCustomerBanners !== undefined) {
+    if (!Array.isArray(v.mmCustomerBanners) || v.mmCustomerBanners.length > 20) return res.status(400).json({ ok: false, error: "mmCustomerBanners must be an array (maximum 20)." });
+    clean.mmCustomerBanners = v.mmCustomerBanners.map((b, i) => {
+      const url = String(b?.url || b?.data || "").trim();
+      if (!/^https:\\/\\//i.test(url)) throw new Error("Banner " + (i + 1) + " needs a hosted HTTPS media URL. Re-upload it.");
+      const type = b?.type === "video" ? "video" : "image";
+      const placement = ["top", "afterOffers", "afterBest", "bottom"].includes(b?.placement) ? b.placement : "top";
+      return { id: String(b?.id || ("MMB" + Date.now() + i)).slice(0, 80), name: String(b?.name || ("Banner " + (i + 1))).slice(0, 160), type, url: url.slice(0, 2000), active: b?.active !== false, placement, speed: Math.max(2, Math.min(20, Number(b?.speed) || 4)), actionType: ["none", "category", "link"].includes(b?.actionType) ? b.actionType : "none", action: String(b?.action || "").trim().slice(0, 500) };
+    });
+  }
   writeJson(EXTRA_SETTINGS_DB, clean);
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, settings: clean });
