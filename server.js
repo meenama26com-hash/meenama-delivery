@@ -233,7 +233,17 @@ app.put("/api/extra-settings", requireAdmin, (req, res) => {
   if (v.ownerPages !== undefined) {
     if (!Array.isArray(v.ownerPages) || v.ownerPages.length > 100) return res.status(400).json({ ok: false, error: "ownerPages must be an array (maximum 100)" });
     if (Buffer.byteLength(JSON.stringify(v.ownerPages), "utf8") > 2 * 1024 * 1024) return res.status(413).json({ ok: false, error: "Owner pages are too large" });
-    clean.ownerPages = v.ownerPages.map((p,i)=>({ id:String(p.id||("PAGE"+i)).slice(0,80), title:String(p.title||"").trim().slice(0,70), text:String(p.text||"").trim().slice(0,600), image:(()=>{const im=String(p.image||"").trim();if(/^https:\/\//i.test(im))return im.slice(0,2000);if(/^data:image\/(jpeg|png|webp);base64,/i.test(im)&&im.length<=1700000)return im;return "";})(), type:["notice","feature","promo"].includes(p.type)?p.type:"notice", buttonText:String(p.buttonText||"").trim().slice(0,30), buttonUrl:String(p.buttonUrl||"").trim().slice(0,2000), active:p.active!==false })).filter(p=>p.title);
+    clean.ownerPages = v.ownerPages.map((p,i)=>({
+      id:String(p.id||("PAGE"+i)).slice(0,80),
+      title:String(p.title||"").trim().slice(0,70),
+      text:String(p.text||"").trim().slice(0,600),
+      image:(()=>{const im=String(p.image||"").trim();if(/^https:\/\//i.test(im))return im.slice(0,2000);if(/^data:image\/(jpeg|png|webp);base64,/i.test(im)&&im.length<=1700000)return im;return "";})(),
+      video:(()=>{const vd=String(p.video||"").trim();return /^https:\/\//i.test(vd)?vd.slice(0,2000):"";})(),
+      type:["notice","feature","promo","banner"].includes(p.type)?p.type:"notice",
+      buttonText:String(p.buttonText||"").trim().slice(0,30),
+      buttonUrl:String(p.buttonUrl||"").trim().slice(0,2000),
+      active:p.active!==false
+    })).filter(p=>p.title);
   }
   if (v.masterConfig !== undefined) {
     const m = v.masterConfig;
@@ -295,7 +305,7 @@ app.put("/api/extra-settings", requireAdmin, (req, res) => {
     if (!Array.isArray(v.mmCustomerBanners) || v.mmCustomerBanners.length > 20) return res.status(400).json({ ok: false, error: "mmCustomerBanners must be an array (maximum 20)." });
     clean.mmCustomerBanners = v.mmCustomerBanners.map((b, i) => {
       const url = String(b?.url || b?.data || "").trim();
-      if (!/^https:\\/\\//i.test(url)) throw new Error("Banner " + (i + 1) + " needs a hosted HTTPS media URL. Re-upload it.");
+      if (!/^https:\/\//i.test(url)) throw new Error("Banner " + (i + 1) + " needs a hosted HTTPS media URL. Re-upload it.");
       const type = b?.type === "video" ? "video" : "image";
       const placement = ["top", "afterOffers", "afterBest", "bottom"].includes(b?.placement) ? b.placement : "top";
       return { id: String(b?.id || ("MMB" + Date.now() + i)).slice(0, 80), name: String(b?.name || ("Banner " + (i + 1))).slice(0, 160), type, url: url.slice(0, 2000), active: b?.active !== false, placement, speed: Math.max(2, Math.min(20, Number(b?.speed) || 4)), actionType: ["none", "category", "link"].includes(b?.actionType) ? b.actionType : "none", action: String(b?.action || "").trim().slice(0, 500) };
