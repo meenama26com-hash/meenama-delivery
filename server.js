@@ -40,9 +40,11 @@ function adminToken(exp) {
   return payload + "." + sig;
 }
 function validAdminSession(req) {
+  const auth = String(req.headers.authorization || "");
+  const bearer = auth.match(/^Bearer\s+(.+)$/i);
   const raw = String(req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(ADMIN_COOKIE + "="));
-  if (!raw) return false;
-  const token = decodeURIComponent(raw.slice(ADMIN_COOKIE.length + 1));
+  const token = bearer ? bearer[1].trim() : (raw ? decodeURIComponent(raw.slice(ADMIN_COOKIE.length + 1)) : "");
+  if (!token) return false;
   const parts = token.split(".");
   if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return false;
   const exp = Number(parts[0]);
@@ -76,7 +78,7 @@ app.post("/api/admin/login", (req, res) => {
   const token = adminToken(expires);
   res.setHeader("Set-Cookie", ADMIN_COOKIE + "=" + encodeURIComponent(token) + "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=43200");
   res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, expiresAt: new Date(expires).toISOString() });
+  res.json({ ok: true, token, expiresAt: new Date(expires).toISOString() });
 });
 app.post("/api/admin/logout", (req, res) => {
   res.setHeader("Set-Cookie", ADMIN_COOKIE + "=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0");
