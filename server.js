@@ -244,6 +244,8 @@ app.put("/api/extra-settings", requireAdmin, (req, res) => {
       type:["notice","feature","promo","banner"].includes(p.type)?p.type:"notice",
       buttonText:String(p.buttonText||"").trim().slice(0,30),
       buttonUrl:String(p.buttonUrl||"").trim().slice(0,2000),
+      placement:["top","afterOffers","afterBest","bottom"].includes(p.placement)?p.placement:"top",
+      category:String(p.category||"").trim().slice(0,100),
       active:p.active!==false
     })).filter(p=>p.title);
   }
