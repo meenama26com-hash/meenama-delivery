@@ -74,12 +74,12 @@ app.post("/api/admin/login", (req, res) => {
   adminLoginAttempts.delete(ip);
   const expires = now + 12 * 60 * 60 * 1000;
   const token = adminToken(expires);
-  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=" + encodeURIComponent(token) + "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200");
+  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=" + encodeURIComponent(token) + "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=43200");
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, expiresAt: new Date(expires).toISOString() });
 });
 app.post("/api/admin/logout", (req, res) => {
-  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  res.setHeader("Set-Cookie", ADMIN_COOKIE + "=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0");
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true });
 });
