@@ -167,18 +167,79 @@ app.get("/api/health", (req, res) => {
 // Shared product catalogue used by the existing Admin and Customer apps.
 const PRODUCTS_DB = path.join(DATA_DIR, "products.json");
 function readProducts() { try { const v = JSON.parse(fs.readFileSync(PRODUCTS_DB, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; } }
-function saveProducts(items) { fs.writeFileSync(PRODUCTS_DB, JSON.stringify(items, null, 2)); }
-app.get("/api/products", (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json({ ok: true, products: readProducts() }); });
+function saveProducts(items) { writeJson(PRODUCTS_DB, items); }
+
+// Wholesale-based selling price. Admin can set purchasePrice (or wholesalePrice)
+// and marginPercent per product. Default margin is 15% until the owner changes it.
+const DEFAULT_PRODUCT_MARGIN_PERCENT = 15;
+function productPriceView(product, now = Date.now()) {
+  const p = { ...product };
+  const costRaw = p.purchasePrice ?? p.wholesalePrice ?? p.costPrice;
+  const cost = Number(costRaw);
+  const marginRaw = p.marginPercent;
+  const margin = marginRaw === undefined || marginRaw === null || marginRaw === "" ? DEFAULT_PRODUCT_MARGIN_PERCENT : Number(marginRaw);
+  const hasWholesaleCost = costRaw !== undefined && costRaw !== null && costRaw !== "" && Number.isFinite(cost) && cost >= 0;
+  let regularPrice = Number(p.regularPrice ?? p.basePrice);
+  if (hasWholesaleCost && Number.isFinite(margin) && margin >= 0 && margin <= 500) {
+    regularPrice = Math.round((cost * (1 + margin / 100) + Number.EPSILON) * 100) / 100;
+    p.marginPercent = margin;
+  } else if (!Number.isFinite(regularPrice) || regularPrice < 0) {
+    regularPrice = Number(p.price);
+  }
+  if (Number.isFinite(regularPrice) && regularPrice >= 0) {
+    p.regularPrice = regularPrice;
+    p.price = regularPrice;
+  }
+  const offerPrice = Number(p.offerPrice);
+  const starts = p.offerStartsAt || p.startsAt;
+  const ends = p.offerEndsAt || p.endsAt || p.timerEnd;
+  const startMs = starts ? Date.parse(starts) : NaN;
+  const endMs = ends ? Date.parse(ends) : NaN;
+  const offerHasDates = (!starts || Number.isFinite(startMs)) && (!ends || Number.isFinite(endMs));
+  const offerActive = p.offerActive !== false && Number.isFinite(offerPrice) && offerPrice >= 0 &&
+    offerHasDates && (!starts || now >= startMs) && (!ends || now < endMs);
+  if (offerActive && Number.isFinite(regularPrice) && offerPrice < regularPrice) {
+    p.old = regularPrice;
+    p.price = offerPrice;
+    p.offerEndsAt = ends || null;
+    p.offerActiveNow = true;
+  } else {
+    p.offerActiveNow = false;
+    if (hasWholesaleCost || p.regularPrice !== undefined) {
+      p.price = regularPrice;
+      if (p.old === regularPrice || p.old === String(regularPrice)) delete p.old;
+    }
+  }
+  return p;
+}
+app.get("/api/products", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const now = Date.now();
+  res.json({ ok: true, products: readProducts().map(p => productPriceView(p, now)) });
+});
 app.put("/api/products", requireAdmin, (req, res) => {
   const items = req.body && req.body.products;
   if (!Array.isArray(items)) return res.status(400).json({ ok: false, error: "products must be an array" });
   if (items.length > 2000) return res.status(413).json({ ok: false, error: "Too many products" });
   for (const p of items) {
     if (!p || typeof p !== "object" || !String(p.name || "").trim()) return res.status(400).json({ ok: false, error: "Every product needs a name" });
+    const costRaw = p.purchasePrice ?? p.wholesalePrice ?? p.costPrice;
+    if (costRaw !== undefined && costRaw !== null && costRaw !== "" && (!Number.isFinite(Number(costRaw)) || Number(costRaw) < 0)) {
+      return res.status(400).json({ ok: false, error: "Wholesale/purchase price must be a valid non-negative amount." });
+    }
+    if (p.marginPercent !== undefined && p.marginPercent !== "" && (!Number.isFinite(Number(p.marginPercent)) || Number(p.marginPercent) < 0 || Number(p.marginPercent) > 500)) {
+      return res.status(400).json({ ok: false, error: "Margin must be between 0 and 500 percent." });
+    }
+    for (const field of ["offerStartsAt", "offerEndsAt", "startsAt", "endsAt"]) {
+      if (p[field] && !Number.isFinite(Date.parse(p[field]))) return res.status(400).json({ ok: false, error: "Offer start/end date is invalid." });
+    }
+    if (p.offerPrice !== undefined && p.offerPrice !== "" && (!Number.isFinite(Number(p.offerPrice)) || Number(p.offerPrice) < 0)) {
+      return res.status(400).json({ ok: false, error: "Offer price must be a valid non-negative amount." });
+    }
   }
   saveProducts(items);
   res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, count: items.length, products: items });
+  res.json({ ok: true, count: items.length, products: items.map(p => productPriceView(p)) });
 });
 
 // Shared Admin support data: extra settings, customer cases and festival display.
