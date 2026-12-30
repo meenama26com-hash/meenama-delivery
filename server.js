@@ -657,6 +657,11 @@ app.get("*", (req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`MeenaMa API running on port ${PORT}`);
+productStore.init(PRODUCTS_DB).then(() => {
+  app.listen(PORT, () => {
+    console.log(`MeenaMa API running on port ${PORT}`);
+  });
+}).catch(error => {
+  console.error("MeenaMa product storage initialization failed:", error);
+  process.exit(1);
 });
