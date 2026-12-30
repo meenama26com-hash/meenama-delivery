@@ -165,9 +165,68 @@ app.get("/api/health", (req, res) => {
 });
 
 // Shared product catalogue used by the existing Admin and Customer apps.
+// When DATABASE_URL is configured, PostgreSQL (Neon) is the durable source of truth.
+// The JSON file remains as a backwards-compatible fallback when no database is configured.
 const PRODUCTS_DB = path.join(DATA_DIR, "products.json");
 function readProducts() { try { const v = JSON.parse(fs.readFileSync(PRODUCTS_DB, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; } }
 function saveProducts(items) { writeJson(PRODUCTS_DB, items); }
+
+let productsPool = null;
+let productsDbReady = null;
+if (process.env.DATABASE_URL) {
+  const { Pool } = require("pg");
+  productsPool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+    max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000
+  });
+  productsPool.on("error", (error) => console.error("Neon products pool error:", error.message));
+}
+async function ensureProductsDb() {
+  if (!productsPool) return;
+  if (!productsDbReady) {
+    productsDbReady = (async () => {
+      await productsPool.query(`
+        CREATE TABLE IF NOT EXISTS meenama_products (
+          id SMALLINT PRIMARY KEY CHECK (id = 1),
+          items JSONB NOT NULL DEFAULT '[]'::jsonb,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      // Import the existing JSON catalogue only when the Neon row does not exist.
+      // Never replace an existing Neon catalogue with an empty local file.
+      const legacyProducts = readProducts();
+      await productsPool.query(
+        "INSERT INTO meenama_products (id, items) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING",
+        [JSON.stringify(legacyProducts)]
+      );
+    })().catch((error) => {
+      productsDbReady = null;
+      throw error;
+    });
+  }
+  await productsDbReady;
+}
+async function loadProducts() {
+  if (!productsPool) return readProducts();
+  await ensureProductsDb();
+  const result = await productsPool.query("SELECT items FROM meenama_products WHERE id = 1");
+  const items = result.rows[0]?.items;
+  return Array.isArray(items) ? items : [];
+}
+async function persistProducts(items) {
+  if (!productsPool) {
+    saveProducts(items);
+    return;
+  }
+  await ensureProductsDb();
+  await productsPool.query(
+    "INSERT INTO meenama_products (id, items, updated_at) VALUES (1, $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, updated_at = NOW()",
+    [JSON.stringify(items)]
+  );
+}
 
 // Wholesale-based selling price. Admin can set purchasePrice (or wholesalePrice)
 // and marginPercent per product. Default margin is 15% until the owner changes it.
@@ -212,12 +271,18 @@ function productPriceView(product, now = Date.now()) {
   }
   return p;
 }
-app.get("/api/products", (req, res) => {
+app.get("/api/products", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  const now = Date.now();
-  res.json({ ok: true, products: readProducts().map(p => productPriceView(p, now)) });
+  try {
+    const now = Date.now();
+    const products = await loadProducts();
+    res.json({ ok: true, products: products.map(p => productPriceView(p, now)) });
+  } catch (error) {
+    console.error("Could not read products from Neon:", error.message);
+    res.status(503).json({ ok: false, error: "Product database is temporarily unavailable. Please try again." });
+  }
 });
-app.put("/api/products", requireAdmin, (req, res) => {
+app.put("/api/products", requireAdmin, async (req, res) => {
   const items = req.body && req.body.products;
   if (!Array.isArray(items)) return res.status(400).json({ ok: false, error: "products must be an array" });
   if (items.length > 2000) return res.status(413).json({ ok: false, error: "Too many products" });
@@ -237,9 +302,14 @@ app.put("/api/products", requireAdmin, (req, res) => {
       return res.status(400).json({ ok: false, error: "Offer price must be a valid non-negative amount." });
     }
   }
-  saveProducts(items);
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, count: items.length, products: items.map(p => productPriceView(p)) });
+  try {
+    await persistProducts(items);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, count: items.length, products: items.map(p => productPriceView(p)) });
+  } catch (error) {
+    console.error("Could not save products to Neon:", error.message);
+    res.status(503).json({ ok: false, error: "Products could not be saved to the database. Please try again; existing products were not replaced." });
+  }
 });
 
 // Shared Admin support data: extra settings, customer cases and festival display.
