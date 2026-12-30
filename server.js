@@ -164,10 +164,10 @@ app.get("/api/health", (req, res) => {
   res.json({ ok: true, app: "MeenaMa Delivery API", persistentStorage: Boolean(process.env.DATA_DIR), dataDirectoryConfigured: Boolean(process.env.DATA_DIR) });
 });
 
-// Shared product catalogue used by the existing Admin and Customer apps.
+// Shared product catalogue. PostgreSQL is used when DATABASE_URL is configured;
+// local JSON remains as a compatibility fallback for local development.
 const PRODUCTS_DB = path.join(DATA_DIR, "products.json");
-function readProducts() { try { const v = JSON.parse(fs.readFileSync(PRODUCTS_DB, "utf8")); return Array.isArray(v) ? v : []; } catch { return []; } }
-function saveProducts(items) { writeJson(PRODUCTS_DB, items); }
+const productStore = require("./product-store");
 
 // Wholesale-based selling price. Admin can set purchasePrice (or wholesalePrice)
 // and marginPercent per product. Default margin is 15% until the owner changes it.
@@ -212,12 +212,18 @@ function productPriceView(product, now = Date.now()) {
   }
   return p;
 }
-app.get("/api/products", (req, res) => {
+app.get("/api/products", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  const now = Date.now();
-  res.json({ ok: true, products: readProducts().map(p => productPriceView(p, now)) });
+  try {
+    const now = Date.now();
+    const products = await productStore.getProducts(PRODUCTS_DB);
+    res.json({ ok: true, products: products.map(p => productPriceView(p, now)) });
+  } catch (error) {
+    console.error("Product database read failed:", error.message);
+    res.status(503).json({ ok: false, error: "Product storage is temporarily unavailable. Please try again." });
+  }
 });
-app.put("/api/products", requireAdmin, (req, res) => {
+app.put("/api/products", requireAdmin, async (req, res) => {
   const items = req.body && req.body.products;
   if (!Array.isArray(items)) return res.status(400).json({ ok: false, error: "products must be an array" });
   if (items.length > 2000) return res.status(413).json({ ok: false, error: "Too many products" });
@@ -237,9 +243,14 @@ app.put("/api/products", requireAdmin, (req, res) => {
       return res.status(400).json({ ok: false, error: "Offer price must be a valid non-negative amount." });
     }
   }
-  saveProducts(items);
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, count: items.length, products: items.map(p => productPriceView(p)) });
+  try {
+    await productStore.saveProducts(PRODUCTS_DB, items);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, count: items.length, products: items.map(p => productPriceView(p)) });
+  } catch (error) {
+    console.error("Product database write failed:", error.message);
+    res.status(503).json({ ok: false, error: "Products could not be saved. Please try again; existing products were not intentionally deleted." });
+  }
 });
 
 // Shared Admin support data: extra settings, customer cases and festival display.
@@ -646,6 +657,11 @@ app.get("*", (req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`MeenaMa API running on port ${PORT}`);
+productStore.init(PRODUCTS_DB).then(() => {
+  app.listen(PORT, () => {
+    console.log(`MeenaMa API running on port ${PORT}`);
+  });
+}).catch(error => {
+  console.error("MeenaMa product storage initialization failed:", error);
+  process.exit(1);
 });
