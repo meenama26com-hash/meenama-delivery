@@ -834,7 +834,9 @@ async function loadProducts(){
    const response=await fetch(MEENAMA_API_BASE+'/api/products?ts='+Date.now(),{cache:'no-store'});
    if(!response.ok)throw new Error('HTTP '+response.status);
    const data=await response.json();
-   if(data&&Array.isArray(data.products)&&data.products.length){
+   if(data&&Array.isArray(data.products)){
+     // Server catalogue is authoritative, including an intentionally empty catalogue.
+     // Do not keep stale demo products from this device when the server returns [].
      products.splice(0,products.length,...normalize(data.products));
      loadedFromServer=true;
      localStorage.setItem('mmproducts',JSON.stringify(products));
